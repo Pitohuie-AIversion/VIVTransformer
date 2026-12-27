@@ -2,9 +2,9 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader, random_split
+from torch.utils.data import DataLoader, random_split
+from modify_multi_attention.data.dataset import PressureDataset
 import os
-import numpy as np
 import matplotlib.pyplot as plt
 
 # 设置环境变量以解决多线程问题
@@ -47,63 +47,6 @@ def plot_comparison_figure(input_pressure, true_pressure, predicted_pressure, ti
     save_path = os.path.join(result_folder, f"{mode}_epoch_{epoch}_sample_{idx + 1}.png")
     plt.savefig(save_path)
     plt.close()
-
-
-# 数据集类，读取预处理好的 .pt 文件
-class PressureDataset(Dataset):
-    def __init__(self, merged_file_path):
-        # 加载合并后的 .pt 文件
-        self.data = torch.load(merged_file_path)
-
-        # 使用预处理好的in_pressure和pressure数据
-        self.in_pressures = self.data['in_pressure']  # 形状 [reynolds, time_steps, 20, 20]
-        self.pressures = self.data['pressure']  # 形状 [reynolds, time_steps, 200, 200]
-        # 将 time_steps 转换为 NumPy 数组
-        self.time_steps = np.array(self.data['time_steps'])  # 所有时间步
-
-        # 确保 time_steps 是二维数组
-        if len(self.time_steps.shape) == 1:
-            # 如果是单个时间步数组，则复制到所有 Reynolds 数下
-            self.time_steps = np.array([self.time_steps] * len(self.in_pressures))
-
-            # 添加调试信息
-        print(f"time_steps shape: {self.time_steps.shape}")
-        print(f"time_steps type: {type(self.time_steps)}")
-
-        # 计算总样本数
-        self.num_samples = len(self.in_pressures) * len(self.in_pressures[0])
-
-    def __len__(self):
-        return self.num_samples
-
-    def __getitem__(self, idx):
-        # 计算Reynolds索引和时间步索引
-        reynolds_idx = idx // len(self.in_pressures[0])
-        time_step_idx = idx % len(self.in_pressures[0])
-
-        # 确保索引有效
-        if reynolds_idx >= len(self.in_pressures) or time_step_idx >= len(self.in_pressures[0]):
-            raise IndexError("Index out of bounds")
-
-        # 获取数据
-        in_pressures = self.in_pressures[reynolds_idx, time_step_idx]  # [20, 20]
-        pressure = self.pressures[reynolds_idx, time_step_idx]  # [200, 200]
-
-        # 确保 time_steps 的访问是有效的
-        if isinstance(self.time_steps[reynolds_idx], (list, np.ndarray)):
-            time_step = self.time_steps[reynolds_idx][time_step_idx]
-        else:
-            raise TypeError("time_steps[reynolds_idx] is not subscriptable")
-
-        # 将in_pressures展平为400维向量
-        in_pressures_flat = in_pressures.view(-1)  # [400]
-
-        # 将pressure展平为输出
-        pressure_flat = pressure.view(-1)  # [40000]
-
-        return in_pressures_flat, pressure_flat, time_step
-
-    # 处理 DataLoader 以跳过 None 值
 
 
 def collate_fn(batch):

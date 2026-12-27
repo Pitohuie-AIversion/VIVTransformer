@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader, random_split
+from torch.utils.data import DataLoader, random_split
+from modify_multi_attention.data.dataset import PressureDataset
 import os
 import numpy as np
 import matplotlib.pyplot as plt
@@ -50,45 +51,6 @@ def plot_comparison_figure(input_pressure, true_pressure, predicted_pressure, ti
     save_path = os.path.join(result_folder, f"{mode}_epoch_{epoch}_sample_{idx + 1}.png")
     plt.savefig(save_path)
     plt.close()
-
-
-class PressureDataset(Dataset):
-    def __init__(self, merged_file_path):
-        self.data = torch.load(merged_file_path)
-        self.in_pressures = self.data['in_pressure']
-        self.pressures = self.data['pressure']
-        self.time_steps = np.array(self.data['time_steps'])
-
-        if len(self.time_steps.shape) == 1:
-            self.time_steps = np.array([self.time_steps] * len(self.in_pressures))
-
-        print(f"time_steps shape: {self.time_steps.shape}")
-        print(f"time_steps type: {type(self.time_steps)}")
-
-        self.num_samples = len(self.in_pressures) * len(self.in_pressures[0])
-
-    def __len__(self):
-        return self.num_samples
-
-    def __getitem__(self, idx):
-        reynolds_idx = idx // len(self.in_pressures[0])
-        time_step_idx = idx % len(self.in_pressures[0])
-
-        assert reynolds_idx < len(self.in_pressures), "Reynolds index out of bounds"
-        assert time_step_idx < len(self.in_pressures[0]), "Time step index out of bounds"
-
-        in_pressures = self.in_pressures[reynolds_idx, time_step_idx]
-        pressure = self.pressures[reynolds_idx, time_step_idx]
-
-        if isinstance(self.time_steps[reynolds_idx], (list, np.ndarray)):
-            time_step = self.time_steps[reynolds_idx][time_step_idx]
-        else:
-            raise TypeError("time_steps[reynolds_idx] is not subscriptable")
-
-        in_pressures_flat = in_pressures.view(-1)
-        pressure_flat = pressure.view(-1)
-
-        return in_pressures_flat, pressure_flat, time_step
 
 
 def collate_fn(batch):

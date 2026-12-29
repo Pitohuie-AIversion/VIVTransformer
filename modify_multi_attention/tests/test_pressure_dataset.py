@@ -1,5 +1,6 @@
 """Regression tests for case/time indexing and shared timestamps."""
 
+from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -49,3 +50,27 @@ def test_training_entrypoints_share_loader(tmp_path, monkeypatch):
     import main2
 
     assert main.PressureDataset is main2.PressureDataset is PressureDataset
+
+
+@pytest.mark.parametrize("entrypoint", ["main", "main2"])
+def test_prediction_is_independent_of_other_pressure_samples(tmp_path, monkeypatch, entrypoint):
+    monkeypatch.chdir(tmp_path)
+    module = import_module(entrypoint)
+    dataset = make_dataset(tmp_path, torch.arange(3))
+    fields, _, times = module.collate_fn([dataset[i] for i in (0, 2, -1)])
+    fields = fields / fields.max()
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        model = module.TransformerFlowReconstructionModel(
+            input_dim=400, output_dim=32, num_heads=2, num_layers=1, d_model=16
+        ).eval()
+
+    with torch.inference_mode():
+        first = model(fields, times)[0]
+        alone = model(fields[:1], times[:1])[0]
+        fields[1:] *= -1
+        changed_fields = model(fields, times)[0]
+        times[1:] += 1
+        changed_times = model(fields, times)[0]
+    for output in (alone, changed_fields, changed_times):
+        torch.testing.assert_close(output, first, rtol=1e-5, atol=1e-5)

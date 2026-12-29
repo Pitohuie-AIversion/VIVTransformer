@@ -64,6 +64,7 @@ class TransformerFlowReconstructionModel(nn.Module):
         self.transformer = nn.Transformer(
             d_model=d_model,
             nhead=num_heads,
+            batch_first=True,
             num_encoder_layers=num_layers,
             num_decoder_layers=num_layers,
             dim_feedforward=2048

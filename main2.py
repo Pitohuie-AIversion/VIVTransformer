@@ -75,6 +75,7 @@ class TransformerFlowReconstructionModel(nn.Module):
         self.transformer = nn.Transformer(
             d_model=d_model,
             nhead=num_heads,
+            batch_first=True,
             num_encoder_layers=num_layers,
             num_decoder_layers=num_layers,
             dim_feedforward=1024,
@@ -90,6 +91,9 @@ class TransformerFlowReconstructionModel(nn.Module):
         time_steps = time_steps.long()
         time_step_encoding = self.time_step_embedding(time_steps)
         x = self.embedding(x)
+        # Each flattened pressure field is one token for its own timestamp.
+        if x.ndim == 2:
+            x = x.unsqueeze(1)
         x = x + time_step_encoding.unsqueeze(1)
         x = self.pos_encoder(x)
         x = self.transformer(x, x)

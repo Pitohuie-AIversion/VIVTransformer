@@ -1,7 +1,9 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader, random_split
+from torch.utils.data import DataLoader, random_split
+from modify_multi_attention.data.dataset import PressureDataset
+from modify_multi_attention.training.pressure import run_epoch, save_best
 import os
 import numpy as np
 import matplotlib.pyplot as plt
@@ -52,45 +54,6 @@ def plot_comparison_figure(input_pressure, true_pressure, predicted_pressure, ti
     plt.close()
 
 
-class PressureDataset(Dataset):
-    def __init__(self, merged_file_path):
-        self.data = torch.load(merged_file_path)
-        self.in_pressures = self.data['in_pressure']
-        self.pressures = self.data['pressure']
-        self.time_steps = np.array(self.data['time_steps'])
-
-        if len(self.time_steps.shape) == 1:
-            self.time_steps = np.array([self.time_steps] * len(self.in_pressures))
-
-        print(f"time_steps shape: {self.time_steps.shape}")
-        print(f"time_steps type: {type(self.time_steps)}")
-
-        self.num_samples = len(self.in_pressures) * len(self.in_pressures[0])
-
-    def __len__(self):
-        return self.num_samples
-
-    def __getitem__(self, idx):
-        reynolds_idx = idx // len(self.in_pressures[0])
-        time_step_idx = idx % len(self.in_pressures[0])
-
-        assert reynolds_idx < len(self.in_pressures), "Reynolds index out of bounds"
-        assert time_step_idx < len(self.in_pressures[0]), "Time step index out of bounds"
-
-        in_pressures = self.in_pressures[reynolds_idx, time_step_idx]
-        pressure = self.pressures[reynolds_idx, time_step_idx]
-
-        if isinstance(self.time_steps[reynolds_idx], (list, np.ndarray)):
-            time_step = self.time_steps[reynolds_idx][time_step_idx]
-        else:
-            raise TypeError("time_steps[reynolds_idx] is not subscriptable")
-
-        in_pressures_flat = in_pressures.view(-1)
-        pressure_flat = pressure.view(-1)
-
-        return in_pressures_flat, pressure_flat, time_step
-
-
 def collate_fn(batch):
     batch = [b for b in batch if b is not None]
     if not batch:
@@ -113,6 +76,7 @@ class TransformerFlowReconstructionModel(nn.Module):
         self.transformer = nn.Transformer(
             d_model=d_model,
             nhead=num_heads,
+            batch_first=True,
             num_encoder_layers=num_layers,
             num_decoder_layers=num_layers,
             dim_feedforward=1024,
@@ -128,6 +92,9 @@ class TransformerFlowReconstructionModel(nn.Module):
         time_steps = time_steps.long()
         time_step_encoding = self.time_step_embedding(time_steps)
         x = self.embedding(x)
+        # Each flattened pressure field is one token for its own timestamp.
+        if x.ndim == 2:
+            x = x.unsqueeze(1)
         x = x + time_step_encoding.unsqueeze(1)
         x = self.pos_encoder(x)
         x = self.transformer(x, x)
@@ -201,58 +168,26 @@ def train_model(model, train_loader, valid_loader, test_loader, criterion, optim
     model.to(device)
     train_loss_history = []
     valid_loss_history = []
-    test_loss_history = []
 
+    best_state = None
     best_valid_loss = float('inf')
     patience_counter = 0
 
     for epoch in range(num_epochs):
-        model.train()
-        total_train_loss = 0
-
-        for in_press, out_pressure, time_steps in train_loader:
-            in_press, out_pressure, time_steps = (
-                in_press.to(device),
-                out_pressure.to(device),
-                time_steps.to(device)
-            )
-
-            optimizer.zero_grad()
-            model_out = model(in_press, time_steps)
-            loss_value = criterion(model_out, out_pressure)
-            loss_value.backward()
-            optimizer.step()
-
-            total_train_loss += loss_value.item()
-
-        avg_train_loss = total_train_loss / len(train_loader)
+        avg_train_loss = run_epoch(model, train_loader, criterion, device, optimizer=optimizer)
         train_loss_history.append(avg_train_loss)
 
-        model.eval()
-        total_valid_loss = 0
-        with torch.no_grad():
-            for in_press, out_pressure, time_steps in valid_loader:
-                in_press, out_pressure, time_steps = (
-                    in_press.to(device),
-                    out_pressure.to(device),
-                    time_steps.to(device)
-                )
-
-                model_out = model(in_press, time_steps)
-                loss_value = criterion(model_out, out_pressure)
-                total_valid_loss += loss_value.item()
-
-        avg_valid_loss = total_valid_loss / len(valid_loader)
+        avg_valid_loss = run_epoch(model, valid_loader, criterion, device)
         valid_loss_history.append(avg_valid_loss)
 
         if scheduler is not None:
             scheduler.step(avg_valid_loss)
 
-            # Early stopping logic
+        # Early stopping logic
         if avg_valid_loss < best_valid_loss:
             best_valid_loss = avg_valid_loss
             patience_counter = 0
-            torch.save(model.state_dict(), os.path.join(model_folder, "best_model.pth"))
+            best_state = save_best(model, os.path.join(model_folder, "best_model.pth"))
         else:
             patience_counter += 1
 
@@ -260,7 +195,7 @@ def train_model(model, train_loader, valid_loader, test_loader, criterion, optim
                 print(f"Early stopping triggered at epoch {epoch + 1}")
                 break
 
-                # Save intermediate results every 5 epochs
+        # Save intermediate results every 5 epochs
         if (epoch + 1) % 5 == 0:
             model.eval()
             with torch.no_grad():
@@ -294,24 +229,10 @@ def train_model(model, train_loader, valid_loader, test_loader, criterion, optim
         print(f"Train Loss: {avg_train_loss:.4f}")
         print(f"Valid Loss: {avg_valid_loss:.4f}")
 
-    # Final validation on test set
-    model.eval()
-    total_test_loss = 0
-    with torch.no_grad():
-        for in_press, out_pressure, time_steps in test_loader:
-            in_press, out_pressure, time_steps = (
-                in_press.to(device),
-                out_pressure.to(device),
-                time_steps.to(device)
-            )
-
-            model_out = model(in_press, time_steps)
-            loss_value = criterion(model_out, out_pressure)
-            total_test_loss += loss_value.item()
-
-    avg_test_loss = total_test_loss / len(test_loader)
-    test_loss_history.append(avg_test_loss)
-
+    if best_state is None:
+        raise ValueError("No validation checkpoint was produced in this run")
+    model.load_state_dict(best_state)
+    avg_test_loss = run_epoch(model, test_loader, criterion, device)
     print(f"Final Test Loss: {avg_test_loss:.4f}")
 
     # Plot and save losses
@@ -352,7 +273,7 @@ def main():
 
     criterion = nn.MSELoss()
     optimizer = optim.Adam(model.parameters(), lr=0.0001)
-    scheduler = ReduceLROnPlateau(optimizer, 'min', patience=5, factor=0.5, verbose=True)
+    scheduler = ReduceLROnPlateau(optimizer, 'min', patience=5, factor=0.5)
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 

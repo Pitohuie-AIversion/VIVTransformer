@@ -4,6 +4,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 from modify_multi_attention.data.dataset import PressureDataset
+from modify_multi_attention.training.pressure import run_epoch, save_best
 import os
 import matplotlib.pyplot as plt
 
@@ -114,49 +115,20 @@ def train_model(model, train_loader, valid_loader, test_loader, criterion, optim
     valid_loss_history = []
     test_loss_history = []
 
+    best_state = None
     best_valid_loss = float('inf')
     patience_counter = 0
 
     plt.ion()  # 开启交互模式
 
     for epoch in range(num_epochs):
-        model.train()
-        total_train_loss = 0
-        for i, (in_press, out_pressure, time_steps) in enumerate(train_loader):
-            in_press, out_pressure, time_steps = in_press.to(device), out_pressure.to(device), time_steps.to(device)
-
-            optimizer.zero_grad()
-            model_out = model(in_press, time_steps)
-            loss_value = criterion(model_out, out_pressure)
-            loss_value.backward()
-            optimizer.step()
-
-            total_train_loss += loss_value.item()
-
-        avg_train_loss = total_train_loss / len(train_loader)
+        avg_train_loss = run_epoch(model, train_loader, criterion, device, optimizer=optimizer)
         train_loss_history.append(avg_train_loss)
 
-        model.eval()
-        total_valid_loss = 0
-        with torch.no_grad():
-            for in_press, out_pressure, time_steps in valid_loader:
-                in_press, out_pressure, time_steps = in_press.to(device), out_pressure.to(device), time_steps.to(device)
-                model_out = model(in_press, time_steps)
-                loss_value = criterion(model_out, out_pressure)
-                total_valid_loss += loss_value.item()
-
-        avg_valid_loss = total_valid_loss / len(valid_loader)
+        avg_valid_loss = run_epoch(model, valid_loader, criterion, device)
         valid_loss_history.append(avg_valid_loss)
 
-        total_test_loss = 0
-        with torch.no_grad():
-            for in_press, out_pressure, time_steps in test_loader:
-                in_press, out_pressure, time_steps = in_press.to(device), out_pressure.to(device), time_steps.to(device)
-                model_out = model(in_press, time_steps)
-                loss_value = criterion(model_out, out_pressure)
-                total_test_loss += loss_value.item()
-
-        avg_test_loss = total_test_loss / len(test_loader)
+        avg_test_loss = run_epoch(model, test_loader, criterion, device)
         test_loss_history.append(avg_test_loss)
 
         print(
@@ -166,7 +138,7 @@ def train_model(model, train_loader, valid_loader, test_loader, criterion, optim
         if avg_valid_loss < best_valid_loss:
             best_valid_loss = avg_valid_loss
             patience_counter = 0
-            torch.save(model.state_dict(), f"best_model.pth")
+            best_state = save_best(model, "best_model.pth")
         else:
             patience_counter += 1
 
@@ -174,7 +146,7 @@ def train_model(model, train_loader, valid_loader, test_loader, criterion, optim
             print("Early stopping triggered")
             break
 
-            # 每10个epoch保存预测图像
+        # 每10个epoch保存预测图像
         if (epoch + 1) % 10 == 0:
             model.eval()
             with torch.no_grad():
@@ -199,32 +171,26 @@ def train_model(model, train_loader, valid_loader, test_loader, criterion, optim
                     continue
 
     plt.ioff()  # 关闭交互模式
+    if best_state is None:
+        raise ValueError("No validation checkpoint was produced in this run")
+    model.load_state_dict(best_state)
     return model, train_loss_history, valid_loss_history, test_loss_history
 
 
 # 测试过程
 def test_model(model, test_loader, criterion, device='cpu'):
     model.to(device)
-    model.eval()
-    total_test_loss = 0
-    with torch.no_grad():
-        for in_press, out_pressure, time_steps in test_loader:
-            in_press, out_pressure, time_steps = in_press.to(device), out_pressure.to(device), time_steps.to(device)
-            model_out = model(in_press, time_steps)
-            loss_value = criterion(model_out, out_pressure)
-            total_test_loss += loss_value.item()
 
-            # 保存预测图像（每隔一定数量的批次）
-            for idx in range(len(model_out)):
-                input_pressure = in_press[idx].view(20, 20).cpu().numpy()
-                true_pressure = out_pressure[idx].view(200, 200).cpu().numpy()
-                predicted_pressure = model_out[idx].view(200, 200).cpu().numpy()
+    def plot_batch(inputs, targets, predictions, times, offset):
+        for idx in range(len(predictions)):
+            plot_comparison_figure(
+                inputs[idx].view(20, 20).cpu().numpy(),
+                targets[idx].view(200, 200).cpu().numpy(),
+                predictions[idx].view(200, 200).cpu().numpy(),
+                times[idx].item(), 0, offset + idx, mode="test",
+            )
 
-                plot_comparison_figure(input_pressure, true_pressure, predicted_pressure,
-                                       time_steps[idx].item(), 0, idx,
-                                       mode='test')
-
-    avg_test_loss = total_test_loss / len(test_loader)
+    avg_test_loss = run_epoch(model, test_loader, criterion, device, on_batch=plot_batch)
     print(f"Test Loss: {avg_test_loss:.4f}")
 
 
